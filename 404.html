@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Geschützte Vorschau</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem; background: #0d252e; color: #13262e; font: 1.0625rem/1.5 system-ui, sans-serif; }
+  main { width: min(25rem, 100%); background: #fff; border-radius: 1.25rem; padding: 2rem; }
+  h1 { font-size: 1.75rem; line-height: 1.15; letter-spacing: -0.02em; margin: 0 0 0.5rem; } p { margin: 0 0 1.25rem; }
+  label { display: block; font-weight: 700; margin-bottom: 0.375rem; }
+  input { width: 100%; font: inherit; padding: 0.6875rem 0.875rem; border: 1.5px solid #6b7f87; border-radius: 0.625rem; }
+  button { margin-top: 1rem; width: 100%; font: inherit; font-weight: 700; padding: 0.75rem; border: 0; border-radius: 99rem; background: #0d252e; color: #fff; cursor: pointer; } button:disabled { opacity: 0.6; }
+  :focus-visible { outline: 3px solid #2f9ec4; outline-offset: 2px; }
+  #msg { margin: 0.875rem 0 0; color: #a3231b; font-weight: 700; } #msg:empty { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Geschützte Vorschau</h1>
+  <p>Bitte gib das Passwort ein, das du bekommen hast.</p>
+  <form>
+    <label for="pw">Passwort</label>
+    <input id="pw" type="password" autocomplete="current-password" required autofocus>
+    <button>Öffnen</button>
+    <p id="msg" role="alert"></p>
+  </form>
+  <noscript><p>Diese Seite braucht JavaScript.</p></noscript>
+</main>
+<script>
+const BASE = '/academy-vorschau/', $ = (s) => document.querySelector(s), bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const store = (mode, fn) => new Promise((ok, no) => {
+  const open = indexedDB.open('vorschau', 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('k');
+  open.onerror = () => no(open.error);
+  open.onsuccess = () => { const r = fn(open.result.transaction('k', mode).objectStore('k')); r.onsuccess = () => { open.result.close(); ok(r.result); }; r.onerror = () => no(r.error); };
+});
+const config = fetch(BASE + 'tresor.json', { cache: 'no-cache' }).then((r) => r.json());
+const fits = async (key) => { const x = bytes((await config).index); return crypto.subtle.decrypt({ name: 'AES-GCM', iv: x.slice(0, 12) }, key, x.slice(12)).then(() => true, () => false); };
+async function enter() {
+  await navigator.serviceWorker.register(BASE + 'sw.js', { scope: BASE });
+  const { active } = await navigator.serviceWorker.ready;
+  await new Promise((ok) => { const c = new MessageChannel(); c.port1.onmessage = ok; active.postMessage('neu', [c.port2]); setTimeout(ok, 1500); });
+  location.reload();
+}
+$('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const button = $('button'); button.disabled = true; $('#msg').textContent = '';
+  try {
+    if (!('serviceWorker' in navigator)) throw new Error('sw');
+    const { salt, rounds } = await config;
+    const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode($('#pw').value.trim()), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(salt), iterations: rounds }, raw, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    if (!await fits(key)) { $('#msg').textContent = 'Das Passwort stimmt nicht.'; $('#pw').select(); button.disabled = false; return; }
+    await store('readwrite', (s) => s.put(key, BASE));
+    await enter();
+  } catch { $('#msg').textContent = 'Das hat nicht geklappt. Bitte einen aktuellen Browser nutzen, nicht im privaten Fenster.'; button.disabled = false; }
+});
+// Schon angemeldet, aber der Dienst fehlt (etwa nach hartem Neuladen): einmal von selbst weiter.
+(async () => {
+  const key = await store('readonly', (s) => s.get(BASE)).catch(() => undefined);
+  if (key && !sessionStorage.getItem('vorschau') && await fits(key)) { sessionStorage.setItem('vorschau', '1'); await enter(); }
+})().catch(() => {});
+</script>
+</body>
+</html>
